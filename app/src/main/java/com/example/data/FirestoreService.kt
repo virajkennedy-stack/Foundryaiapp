@@ -5,6 +5,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import kotlin.coroutines.resume
 
 class FirestoreService {
@@ -504,9 +505,18 @@ class FirestoreService {
     }
 
     private suspend fun <T> awaitTask(taskProvider: () -> Task<T>): T =
-        suspendCancellableCoroutine { continuation ->
-            taskProvider()
-                .addOnSuccessListener { result -> continuation.resume(result) }
-                .addOnFailureListener { exception -> continuation.resumeWith(Result.failure(exception)) }
+        withTimeout(2000L) {
+            suspendCancellableCoroutine { continuation ->
+                taskProvider()
+                    .addOnSuccessListener { result ->
+                        if (continuation.isActive) continuation.resume(result)
+                    }
+                    .addOnFailureListener { exception ->
+                        if (continuation.isActive) continuation.resumeWith(Result.failure(exception))
+                    }
+                    .addOnCanceledListener {
+                        if (continuation.isActive) continuation.resumeWith(Result.failure(java.util.concurrent.CancellationException("Firestore task cancelled")))
+                    }
+            }
         }
 }

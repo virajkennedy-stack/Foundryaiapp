@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,13 +47,20 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocationOn
@@ -62,16 +70,19 @@ import androidx.compose.material.icons.filled.MicNone
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.ExecutionPlanInterviewEntity
+import com.example.util.SpeechToTextManager
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -112,6 +123,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -124,10 +136,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
 
 import com.example.data.ChatMessageEntity
 import com.example.data.ChatRepository
 import com.example.data.ChatSessionEntity
+import com.example.data.GeminiService
+import com.example.data.MediaAttachmentHelper
 import com.example.data.UserRepository
 import com.example.ui.components.FoundryCard
 import com.example.ui.components.FoundrySymbol
@@ -161,18 +176,10 @@ fun HomeScreen(
     // Active Chat Session ID
     var activeSessionId by remember { mutableStateOf<String?>(null) }
 
-    // Sync conversations from Firestore for authenticated user
+    // Sync conversations from Firestore for authenticated user without wiping active session
     LaunchedEffect(userId) {
-        activeSessionId = null
         if (userId.isNotBlank()) {
             chatRepository.syncFromFirestore(userId)
-        }
-    }
-
-    // Reset active session if the deleted session was currently active
-    LaunchedEffect(sessions) {
-        if (activeSessionId != null && sessions.none { it.sessionId == activeSessionId }) {
-            activeSessionId = null
         }
     }
 
@@ -187,13 +194,50 @@ fun HomeScreen(
     var isListening by remember { mutableStateOf(false) }
     var currentGenerationJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    // AI Capability States
+    // AI Capability States & Model Selection
+    var selectedModel by remember { mutableStateOf(GeminiService.MODEL_FLASH) }
     var isSearchEnabled by remember { mutableStateOf(false) }
+    var isMapsEnabled by remember { mutableStateOf(false) }
+    var isHighThinkingEnabled by remember { mutableStateOf(false) }
     var isLocationEnabled by remember { mutableStateOf(false) }
     var locationContext by remember { mutableStateOf<String?>(null) }
     var isDeepReasoningEnabled by remember { mutableStateOf(false) }
 
+    // Media Attachments for Image / Video Analysis
+    var selectedMediaUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedMediaType by remember { mutableStateOf<String?>(null) } // "IMAGE" or "VIDEO"
+    var selectedMediaBase64 by remember { mutableStateOf<String?>(null) }
+    var selectedMediaMimeType by remember { mutableStateOf<String?>(null) }
+
+    // Live Voice Dialog State
+    var showLiveVoiceModal by remember { mutableStateOf(false) }
+
     val context = LocalContext.current
+
+    // Media Picker Launchers
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let {
+            selectedMediaUri = it
+            selectedMediaType = "IMAGE"
+            selectedMediaMimeType = context.contentResolver.getType(it) ?: "image/jpeg"
+            selectedMediaBase64 = MediaAttachmentHelper.uriToBase64(context, it)
+            selectedModel = GeminiService.MODEL_PRO
+        }
+    }
+
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let {
+            selectedMediaUri = it
+            selectedMediaType = "VIDEO"
+            selectedMediaMimeType = context.contentResolver.getType(it) ?: "video/mp4"
+            selectedMediaBase64 = MediaAttachmentHelper.uriToBase64(context, it)
+            selectedModel = GeminiService.MODEL_PRO
+        }
+    }
 
     // Voice Output TTS Manager
     val ttsManager = remember { TtsManager(context) }
@@ -262,11 +306,13 @@ fun HomeScreen(
             coroutineScope.launch {
                 locationContext = LocationHelper.getCurrentLocationDescription(context) ?: "Location enabled"
                 isLocationEnabled = true
+                isMapsEnabled = true
                 Toast.makeText(context, "Location context enabled: $locationContext", Toast.LENGTH_SHORT).show()
             }
         } else {
             Toast.makeText(context, "Location permission denied. Text conversation remains fully functional.", Toast.LENGTH_SHORT).show()
             isLocationEnabled = false
+            isMapsEnabled = false
         }
     }
 
@@ -321,10 +367,22 @@ fun HomeScreen(
     }
 
     val handleSendMessage: (String) -> Unit = { text ->
-        if (text.isNotBlank() && !isSending && !isGeneratingAi) {
+        val hasMedia = selectedMediaBase64 != null
+        if ((text.isNotBlank() || hasMedia) && !isSending && !isGeneratingAi) {
             ttsManager.stop()
             speakingMessageId = null
-            val textToSend = text.trim()
+            val textToSend = text.trim().ifBlank { if (selectedMediaType == "VIDEO") "Analyze this video for me." else "Analyze this image for me." }
+            val mediaUriToSend = selectedMediaUri?.toString()
+            val mediaTypeToSend = selectedMediaType
+            val mediaBase64ToSend = selectedMediaBase64
+            val mediaMimeToSend = selectedMediaMimeType
+
+            // Reset media attachments
+            selectedMediaUri = null
+            selectedMediaType = null
+            selectedMediaBase64 = null
+            selectedMediaMimeType = null
+
             inputText = ""
             chatError = null
             isSending = true
@@ -332,11 +390,19 @@ fun HomeScreen(
                 try {
                     var targetSid = activeSessionId
                     if (targetSid == null) {
-                        val created = chatRepository.createSession(userId, "New Chat")
+                        val effectiveUserId = userId.ifBlank {
+                            userRepository.getActiveUser()?.userId ?: "default_user"
+                        }
+                        val created = chatRepository.createSession(effectiveUserId, "New Chat")
                         targetSid = created.sessionId
                         activeSessionId = targetSid
                     }
-                    chatRepository.saveUserMessage(targetSid, textToSend)
+                    chatRepository.saveUserMessage(
+                        sessionId = targetSid,
+                        userContent = textToSend,
+                        mediaUri = mediaUriToSend,
+                        mediaType = mediaTypeToSend
+                    )
                     isSending = false
                     isGeneratingAi = true
 
@@ -346,8 +412,13 @@ fun HomeScreen(
                         personality = userPersonality,
                         userName = currentUserName,
                         enableSearchGrounding = isSearchEnabled,
+                        enableMapsGrounding = isMapsEnabled,
                         locationContext = if (isLocationEnabled) locationContext else null,
-                        enableDeepReasoning = isDeepReasoningEnabled
+                        enableDeepReasoning = isDeepReasoningEnabled,
+                        enableHighThinking = isHighThinkingEnabled,
+                        selectedModel = selectedModel,
+                        attachedMediaBase64 = mediaBase64ToSend,
+                        attachedMediaMimeType = mediaMimeToSend
                     )
                     if (aiResult.isFailure) {
                         chatError = aiResult.exceptionOrNull()?.message ?: "Failed to generate AI response."
@@ -387,8 +458,11 @@ fun HomeScreen(
                             personality = userPersonality,
                             userName = currentUserName,
                             enableSearchGrounding = isSearchEnabled,
+                            enableMapsGrounding = isMapsEnabled,
                             locationContext = if (isLocationEnabled) locationContext else null,
-                            enableDeepReasoning = isDeepReasoningEnabled
+                            enableDeepReasoning = isDeepReasoningEnabled,
+                            enableHighThinking = isHighThinkingEnabled,
+                            selectedModel = selectedModel
                         )
                         if (aiResult.isFailure) {
                             chatError = aiResult.exceptionOrNull()?.message ?: "Failed to regenerate AI response."
@@ -420,8 +494,11 @@ fun HomeScreen(
                         personality = userPersonality,
                         userName = currentUserName,
                         enableSearchGrounding = isSearchEnabled,
+                        enableMapsGrounding = isMapsEnabled,
                         locationContext = if (isLocationEnabled) locationContext else null,
-                        enableDeepReasoning = isDeepReasoningEnabled
+                        enableDeepReasoning = isDeepReasoningEnabled,
+                        enableHighThinking = isHighThinkingEnabled,
+                        selectedModel = selectedModel
                     )
                     if (aiResult.isFailure) {
                         chatError = aiResult.exceptionOrNull()?.message ?: "Failed to generate AI response."
@@ -763,6 +840,57 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Model Selector Chip (cycles between Flash 3.5, Pro 3.1, Flash Lite)
+                        FilterChip(
+                            selected = true,
+                            onClick = {
+                                selectedModel = when (selectedModel) {
+                                    GeminiService.MODEL_FLASH -> GeminiService.MODEL_PRO
+                                    GeminiService.MODEL_PRO -> GeminiService.MODEL_FLASH_LITE
+                                    else -> GeminiService.MODEL_FLASH
+                                }
+                            },
+                            label = {
+                                Text(
+                                    text = when (selectedModel) {
+                                        GeminiService.MODEL_PRO -> "Gemini 3.1 Pro"
+                                        GeminiService.MODEL_FLASH_LITE -> "Gemini Flash Lite"
+                                        else -> "Gemini 3.5 Flash"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = when (selectedModel) {
+                                        GeminiService.MODEL_PRO -> Icons.Default.AutoAwesome
+                                        GeminiService.MODEL_FLASH_LITE -> Icons.Default.Bolt
+                                        else -> Icons.Default.AutoAwesome
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        )
+
+                        // High Thinking Mode Toggle
+                        FilterChip(
+                            selected = isHighThinkingEnabled,
+                            onClick = {
+                                isHighThinkingEnabled = !isHighThinkingEnabled
+                                if (isHighThinkingEnabled) {
+                                    selectedModel = GeminiService.MODEL_PRO
+                                }
+                            },
+                            label = { Text("High Thinking", style = MaterialTheme.typography.labelMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        )
+
+                        // Search Grounding Toggle
                         FilterChip(
                             selected = isSearchEnabled,
                             onClick = { isSearchEnabled = !isSearchEnabled },
@@ -772,15 +900,17 @@ fun HomeScreen(
                             }
                         )
 
+                        // Google Maps Grounding Toggle
                         FilterChip(
-                            selected = isLocationEnabled,
+                            selected = isMapsEnabled,
                             onClick = {
-                                if (!isLocationEnabled) {
+                                if (!isMapsEnabled) {
                                     if (LocationHelper.hasLocationPermission(context)) {
                                         coroutineScope.launch {
                                             locationContext = LocationHelper.getCurrentLocationDescription(context) ?: "Location active"
                                             isLocationEnabled = true
-                                            Toast.makeText(context, "Location context active: $locationContext", Toast.LENGTH_SHORT).show()
+                                            isMapsEnabled = true
+                                            Toast.makeText(context, "Google Maps Grounding active: $locationContext", Toast.LENGTH_SHORT).show()
                                         }
                                     } else {
                                         locationPermissionLauncher.launch(
@@ -791,12 +921,13 @@ fun HomeScreen(
                                         )
                                     }
                                 } else {
+                                    isMapsEnabled = false
                                     isLocationEnabled = false
                                 }
                             },
                             label = {
                                 Text(
-                                    text = if (isLocationEnabled && !locationContext.isNullOrBlank()) "Location: $locationContext" else "Maps / Location",
+                                    text = if (isMapsEnabled && !locationContext.isNullOrBlank()) "Maps: $locationContext" else "Google Maps",
                                     style = MaterialTheme.typography.labelMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -807,14 +938,111 @@ fun HomeScreen(
                             }
                         )
 
+                        // Live Voice Mode Button
                         FilterChip(
-                            selected = isDeepReasoningEnabled,
-                            onClick = { isDeepReasoningEnabled = !isDeepReasoningEnabled },
-                            label = { Text("Deep Reasoning", style = MaterialTheme.typography.labelMedium) },
+                            selected = false,
+                            onClick = { showLiveVoiceModal = true },
+                            label = { Text("Live Voice", style = MaterialTheme.typography.labelMedium) },
                             leadingIcon = {
-                                Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
                             }
                         )
+
+                        // Attach Image Button
+                        FilterChip(
+                            selected = selectedMediaType == "IMAGE",
+                            onClick = { imagePickerLauncher.launch("image/*") },
+                            label = { Text("Attach Image", style = MaterialTheme.typography.labelMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        )
+
+                        // Attach Video Button
+                        FilterChip(
+                            selected = selectedMediaType == "VIDEO",
+                            onClick = { videoPickerLauncher.launch("video/*") },
+                            label = { Text("Attach Video", style = MaterialTheme.typography.labelMedium) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        )
+                    }
+
+                    // Media Attachment Preview Banner
+                    if (selectedMediaUri != null) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 840.dp)
+                                .padding(bottom = 8.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (selectedMediaType == "IMAGE") {
+                                        AsyncImage(
+                                            model = selectedMediaUri,
+                                            contentDescription = "Selected image preview",
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Videocam,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column {
+                                        Text(
+                                            text = if (selectedMediaType == "IMAGE") "Image attached" else "Video attached",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Ready to analyze with Gemini 3.1 Pro",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        selectedMediaUri = null
+                                        selectedMediaType = null
+                                        selectedMediaBase64 = null
+                                        selectedMediaMimeType = null
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Remove attachment",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     // Live Dictation Listening Banner
@@ -874,10 +1102,41 @@ fun HomeScreen(
                             .widthIn(max = 840.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        IconButton(
+                            onClick = { imagePickerLauncher.launch("image/*") },
+                            enabled = !isSending && !isGeneratingAi,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Image,
+                                contentDescription = "Upload Image",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        IconButton(
+                            onClick = { videoPickerLauncher.launch("video/*") },
+                            enabled = !isSending && !isGeneratingAi,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = "Upload Video",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(4.dp))
+
                         OutlinedTextField(
                             value = inputText,
                             onValueChange = { inputText = it },
-                            placeholder = { Text("Type or dictate your idea...") },
+                            placeholder = {
+                                Text(
+                                    if (selectedMediaUri != null) "Ask anything about this attachment..."
+                                    else "Type or dictate your message..."
+                                )
+                            },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(24.dp),
                             singleLine = false,
@@ -930,7 +1189,7 @@ fun HomeScreen(
                                 onClick = {
                                     handleSendMessage(inputText)
                                 },
-                                enabled = inputText.isNotBlank() && !isSending,
+                                enabled = (inputText.isNotBlank() || selectedMediaBase64 != null) && !isSending,
                                 modifier = Modifier.testTag("send_button")
                             ) {
                                 if (isSending) {
@@ -939,7 +1198,7 @@ fun HomeScreen(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.Send,
                                         contentDescription = "Send Message",
-                                        tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                        tint = if (inputText.isNotBlank() || selectedMediaBase64 != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                                     )
                                 }
                             }
@@ -948,6 +1207,14 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    if (showLiveVoiceModal) {
+        LiveVoiceConversationDialog(
+            userRepository = userRepository,
+            chatRepository = chatRepository,
+            onDismiss = { showLiveVoiceModal = false }
+        )
     }
 }
 
@@ -1254,6 +1521,146 @@ fun ChatMessageBubble(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Column {
+                    // Attached Media (Image / Video)
+                    if (!message.mediaUri.isNullOrBlank()) {
+                        if (message.mediaType == "IMAGE") {
+                            AsyncImage(
+                                model = message.mediaUri,
+                                contentDescription = "Attached image",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 240.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .padding(bottom = 8.dp),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Videocam,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = "Video Attachment",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Multimodal Video Analyzed",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // High Thinking Process Accordion (if AI message has thinking data)
+                    if (!isUser && (!message.thoughtSummary.isNullOrBlank() || message.isThinking)) {
+                        var isThinkingExpanded by remember { mutableStateOf(false) }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { isThinkingExpanded = !isThinkingExpanded },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Default.Psychology,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Gemini Thought Process",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isThinkingExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                if (isThinkingExpanded) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = message.thoughtSummary ?: "Deep reasoning path evaluated across multiple problem constraints.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                                                RoundedCornerShape(8.dp)
+                                            )
+                                            .padding(8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Grounding Sources & Citations
+                    if (!isUser && !message.groundingSources.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (message.groundingSources?.contains("Maps", ignoreCase = true) == true) Icons.Default.LocationOn else Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Sources: ${message.groundingSources}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
                     if (isEditing && isUser) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -1320,7 +1727,7 @@ fun ChatMessageBubble(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = Icons.Default.Assignment,
+                                    imageVector = Icons.AutoMirrored.Filled.Assignment,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
@@ -1404,15 +1811,35 @@ fun ChatMessageBubble(
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (!message.modelUsed.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            message.modelUsed?.contains("3.1-pro", ignoreCase = true) == true -> "Gemini 3.1 Pro"
+                                            message.modelUsed?.contains("flash-lite", ignoreCase = true) == true -> "Flash Lite"
+                                            else -> "Gemini 3.5 Flash"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(1.dp))
+                            }
+
                             IconButton(
                                 onClick = { onSpeakingToggle(message.messageId, message.content) },
                                 modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (isSpeaking) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                    imageVector = if (isSpeaking) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = if (isSpeaking) "Stop Voice Playback" else "Play AI Response Aloud",
                                     tint = if (isSpeaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                     modifier = Modifier.size(18.dp)
@@ -1866,7 +2293,7 @@ fun InterviewProgressCard(
                     Icon(
                         imageVector = when (interview.status) {
                             "COMPLETED" -> Icons.Default.CheckCircle
-                            "IN_PROGRESS" -> Icons.Default.Assignment
+                            "IN_PROGRESS" -> Icons.AutoMirrored.Filled.Assignment
                             else -> Icons.Default.PauseCircle
                         },
                         contentDescription = null,
@@ -1955,6 +2382,331 @@ fun InterviewProgressCard(
                         textColor = MaterialTheme.colorScheme.onTertiaryContainer,
                         isUser = false
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LiveVoiceConversationDialog(
+    userRepository: UserRepository,
+    chatRepository: ChatRepository,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val ttsManager = remember { TtsManager(context) }
+    val sttManager = remember { SpeechToTextManager(context) }
+
+    var userTranscript by remember { mutableStateOf("") }
+    var livePartialSpeech by remember { mutableStateOf("") }
+    var aiVoiceResponse by remember { mutableStateOf("") }
+    var isAiResponding by remember { mutableStateOf(false) }
+    var isTtsSpeaking by remember { mutableStateOf(false) }
+
+    val isListening by sttManager.isListening.collectAsState()
+    val audioLevel by sttManager.rmsDb.collectAsState()
+
+    DisposableEffect(Unit) {
+        ttsManager.onStateChanged = { speaking ->
+            isTtsSpeaking = speaking
+        }
+        onDispose {
+            sttManager.destroy()
+            ttsManager.shutdown()
+        }
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "pulse_animation")
+    val pulseScale by infiniteTransition.animateFloat(
+        initialValue = 0.95f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse"
+    )
+
+    fun sendSpeechToGemini(text: String) {
+        if (text.isBlank()) return
+        userTranscript = text
+        livePartialSpeech = ""
+        isAiResponding = true
+        coroutineScope.launch {
+            try {
+                val result = chatRepository.converseLiveVoice(userTranscript = text)
+                val response = result.getOrElse { "Sorry, I had trouble processing that. Please try again." }
+                aiVoiceResponse = response
+                isAiResponding = false
+                ttsManager.speak(response)
+            } catch (e: Exception) {
+                isAiResponding = false
+                aiVoiceResponse = "Sorry, I had trouble processing that. Please try again."
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        sttManager.onPartialResult = { partial ->
+            livePartialSpeech = partial
+        }
+        sttManager.onFinalResult = { finalResult ->
+            if (finalResult.isNotBlank()) {
+                sendSpeechToGemini(finalResult)
+            }
+        }
+        sttManager.onError = { error ->
+            Toast.makeText(context, error, Toast.LENGTH_SHORT).show()
+        }
+
+        // Auto-start listening on modal open
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            sttManager.startListening()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = {
+            sttManager.stopListening()
+            ttsManager.stop()
+            onDismiss()
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .heightIn(max = 680.dp)
+                .clip(RoundedCornerShape(28.dp)),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Header
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FoundrySymbol(size = 24.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Gemini Live Voice",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "gemini-3.1-flash-live-preview",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            sttManager.stopListening()
+                            ttsManager.stop()
+                            onDismiss()
+                        }
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Live Voice")
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                // Glowing Visualizer Orb
+                Box(
+                    modifier = Modifier
+                        .size(160.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Outer glow ring
+                    val dynamicScale = if (isListening) pulseScale * (1f + (audioLevel / 40f).coerceIn(0f, 0.3f)) else 1f
+                    Box(
+                        modifier = Modifier
+                            .size(140.dp)
+                            .graphicsLayer {
+                                scaleX = dynamicScale
+                                scaleY = dynamicScale
+                            }
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isTtsSpeaking -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.25f)
+                                    isAiResponding -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)
+                                    isListening -> MaterialTheme.colorScheme.error.copy(alpha = 0.25f)
+                                    else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                }
+                            )
+                    )
+
+                    // Inner Core Circle
+                    Box(
+                        modifier = Modifier
+                            .size(96.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isTtsSpeaking -> MaterialTheme.colorScheme.tertiary
+                                    isAiResponding -> MaterialTheme.colorScheme.secondary
+                                    isListening -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                            )
+                            .clickable {
+                                if (isListening) {
+                                    sttManager.stopListening()
+                                } else if (isTtsSpeaking) {
+                                    ttsManager.stop()
+                                    isTtsSpeaking = false
+                                } else {
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                        sttManager.startListening()
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isAiResponding) {
+                            CircularProgressIndicator(
+                                color = MaterialTheme.colorScheme.onSecondary,
+                                modifier = Modifier.size(36.dp),
+                                strokeWidth = 3.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = when {
+                                    isTtsSpeaking -> Icons.AutoMirrored.Filled.VolumeUp
+                                    isListening -> Icons.Default.Mic
+                                    else -> Icons.Default.MicNone
+                                },
+                                contentDescription = "Voice action",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(40.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Status Label
+                Text(
+                    text = when {
+                        isAiResponding -> "Gemini is thinking..."
+                        isTtsSpeaking -> "Gemini is speaking..."
+                        isListening -> "Listening... speak now"
+                        else -> "Tap the microphone to speak"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when {
+                        isListening -> MaterialTheme.colorScheme.error
+                        isTtsSpeaking -> MaterialTheme.colorScheme.tertiary
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Transcript & Live Text Box
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(min = 120.dp, max = 220.dp)
+                        .verticalScroll(rememberScrollState()),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        if (livePartialSpeech.isNotBlank()) {
+                            Text(
+                                text = "You: \"$livePartialSpeech\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        } else if (userTranscript.isNotBlank()) {
+                            Text(
+                                text = "You: \"$userTranscript\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+
+                        if (aiVoiceResponse.isNotBlank()) {
+                            Text(
+                                text = "Gemini: $aiVoiceResponse",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else if (livePartialSpeech.isBlank() && userTranscript.isBlank()) {
+                            Text(
+                                text = "Start speaking naturally. Gemini Live will converse with real-time speech responses.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Bottom Action Buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isTtsSpeaking) {
+                        Button(
+                            onClick = {
+                                ttsManager.stop()
+                                isTtsSpeaking = false
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Stop Voice")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                if (isListening) {
+                                    sttManager.stopListening()
+                                } else {
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                        sttManager.startListening()
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isListening) Icons.Default.Mic else Icons.Default.MicNone,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isListening) "Finish Speaking" else "Start Speaking")
+                        }
+                    }
                 }
             }
         }

@@ -110,13 +110,20 @@ class ChatRepository(context: Context) {
         firestoreService.deleteSession(userId, sessionId)
     }
 
-    suspend fun saveUserMessage(sessionId: String, userContent: String): ChatMessageEntity {
+    suspend fun saveUserMessage(
+        sessionId: String,
+        userContent: String,
+        mediaUri: String? = null,
+        mediaType: String? = null
+    ): ChatMessageEntity {
         val userMsg = ChatMessageEntity(
             messageId = UUID.randomUUID().toString(),
             sessionId = sessionId,
             sender = "USER",
             content = userContent.trim(),
-            timestamp = System.currentTimeMillis()
+            timestamp = System.currentTimeMillis(),
+            mediaUri = mediaUri,
+            mediaType = mediaType
         )
         chatDao.insertMessage(userMsg)
 
@@ -124,15 +131,19 @@ class ChatRepository(context: Context) {
         if (currentSession != null) {
             val now = System.currentTimeMillis()
             val newTitle = if (currentSession.title == "New Chat" || currentSession.title.isBlank()) {
-                val cleanContent = userContent.trim()
+                val cleanContent = userContent.trim().ifBlank { if (mediaType == "VIDEO") "Video Analysis" else "Image Analysis" }
                 if (cleanContent.length > 28) cleanContent.take(28).trim() + "..." else cleanContent
             } else {
                 currentSession.title
             }
             val updated = currentSession.copy(title = newTitle, updatedAt = now)
             chatDao.updateSession(updated)
-            firestoreService.saveSession(updated)
-            firestoreService.saveMessage(currentSession.userId, userMsg)
+            try {
+                firestoreService.saveSession(updated)
+                firestoreService.saveMessage(currentSession.userId, userMsg)
+            } catch (e: Exception) {
+                // Non-blocking Firestore sync
+            }
         }
 
         return userMsg
@@ -146,8 +157,11 @@ class ChatRepository(context: Context) {
         userName: String? = null,
         projectName: String? = null,
         enableSearchGrounding: Boolean = false,
+        enableMapsGrounding: Boolean = false,
         locationContext: String? = null,
-        enableDeepReasoning: Boolean = false
+        enableDeepReasoning: Boolean = false,
+        enableHighThinking: Boolean = false,
+        selectedModel: String? = null
     ): Result<ChatMessageEntity> {
         val messages = chatDao.getMessagesForSessionList(sessionId)
         val targetMessage = messages.find { it.messageId == messageId }
@@ -178,8 +192,11 @@ class ChatRepository(context: Context) {
             userName = userName,
             projectName = projectName,
             enableSearchGrounding = enableSearchGrounding,
+            enableMapsGrounding = enableMapsGrounding,
             locationContext = locationContext,
-            enableDeepReasoning = enableDeepReasoning
+            enableDeepReasoning = enableDeepReasoning,
+            enableHighThinking = enableHighThinking,
+            selectedModel = selectedModel
         )
     }
 
@@ -189,11 +206,16 @@ class ChatRepository(context: Context) {
         userName: String? = null,
         projectName: String? = null,
         enableSearchGrounding: Boolean = false,
+        enableMapsGrounding: Boolean = false,
         locationContext: String? = null,
-        enableDeepReasoning: Boolean = false
+        enableDeepReasoning: Boolean = false,
+        enableHighThinking: Boolean = false,
+        selectedModel: String? = null,
+        attachedMediaBase64: String? = null,
+        attachedMediaMimeType: String? = null
     ): Result<ChatMessageEntity> {
         val history = chatDao.getMessagesForSessionList(sessionId)
-        if (history.isEmpty()) {
+        if (history.isEmpty() && attachedMediaBase64 == null) {
             return Result.failure(Exception("Cannot generate AI response for empty session."))
         }
 
@@ -206,9 +228,13 @@ class ChatRepository(context: Context) {
         // Fetch local or remote interview state
         var interview = interviewDao.getInterviewBySessionId(sessionId)
         if (interview == null) {
-            interview = firestoreService.fetchInterviewForSession(currentSession.userId, sessionId)
-            if (interview != null) {
-                interviewDao.insertOrUpdateInterview(interview)
+            try {
+                interview = firestoreService.fetchInterviewForSession(currentSession.userId, sessionId)
+                if (interview != null) {
+                    interviewDao.insertOrUpdateInterview(interview)
+                }
+            } catch (e: Exception) {
+                // Ignore if offline
             }
         }
 
@@ -320,8 +346,11 @@ class ChatRepository(context: Context) {
                     userName = userName,
                     projectName = projectName,
                     enableSearchGrounding = enableSearchGrounding,
+                    enableMapsGrounding = enableMapsGrounding,
                     locationContext = locationContext,
                     enableDeepReasoning = true,
+                    enableHighThinking = enableHighThinking,
+                    selectedModel = GeminiService.MODEL_PRO,
                     interviewContext = completedInterview.formattedSummary()
                 )
 
@@ -332,12 +361,20 @@ class ChatRepository(context: Context) {
                     )
                 }
 
-                val planText = planResult.getOrThrow()
-                val finalInterview = completedInterview.copy(generatedPlan = planText, updatedAt = System.currentTimeMillis())
+                val aiResp = planResult.getOrThrow()
+                val finalInterview = completedInterview.copy(generatedPlan = aiResp.text, updatedAt = System.currentTimeMillis())
                 saveInterview(finalInterview)
 
-                val leadInText = "Foundry now has all 10 personalization inputs. Here is your personalized execution plan:\n\n" + planText
-                return saveAndReturnAiMessage(sessionId, currentSession.userId, leadInText)
+                val leadInText = "Foundry now has all 10 personalization inputs. Here is your personalized execution plan:\n\n" + aiResp.text
+                return saveAndReturnAiMessage(
+                    sessionId = sessionId,
+                    userId = currentSession.userId,
+                    content = leadInText,
+                    modelUsed = aiResp.modelUsed,
+                    isThinking = aiResp.isThinking,
+                    thoughtSummary = aiResp.thoughtSummary,
+                    groundingSources = aiResp.groundingSources
+                )
             }
         }
 
@@ -378,8 +415,13 @@ class ChatRepository(context: Context) {
             userName = userName,
             projectName = projectName,
             enableSearchGrounding = enableSearchGrounding,
+            enableMapsGrounding = enableMapsGrounding,
             locationContext = locationContext,
             enableDeepReasoning = enableDeepReasoning,
+            enableHighThinking = enableHighThinking,
+            selectedModel = selectedModel,
+            attachedMediaBase64 = attachedMediaBase64,
+            attachedMediaMimeType = attachedMediaMimeType,
             interviewContext = interviewCtx
         )
 
@@ -388,17 +430,37 @@ class ChatRepository(context: Context) {
             return Result.failure(ex)
         }
 
-        val responseText = geminiResult.getOrThrow()
-        return saveAndReturnAiMessage(sessionId, currentSession.userId, responseText)
+        val aiResp = geminiResult.getOrThrow()
+        return saveAndReturnAiMessage(
+            sessionId = sessionId,
+            userId = currentSession.userId,
+            content = aiResp.text,
+            modelUsed = aiResp.modelUsed,
+            isThinking = aiResp.isThinking,
+            thoughtSummary = aiResp.thoughtSummary,
+            groundingSources = aiResp.groundingSources
+        )
     }
 
-    private suspend fun saveAndReturnAiMessage(sessionId: String, userId: String, content: String): Result<ChatMessageEntity> {
+    private suspend fun saveAndReturnAiMessage(
+        sessionId: String,
+        userId: String,
+        content: String,
+        modelUsed: String? = null,
+        isThinking: Boolean = false,
+        thoughtSummary: String? = null,
+        groundingSources: String? = null
+    ): Result<ChatMessageEntity> {
         val aiMsg = ChatMessageEntity(
             messageId = UUID.randomUUID().toString(),
             sessionId = sessionId,
             sender = "ASSISTANT",
             content = content,
-            timestamp = System.currentTimeMillis()
+            timestamp = System.currentTimeMillis(),
+            modelUsed = modelUsed,
+            isThinking = isThinking,
+            thoughtSummary = thoughtSummary,
+            groundingSources = groundingSources
         )
         try {
             chatDao.insertMessage(aiMsg)
@@ -406,13 +468,21 @@ class ChatRepository(context: Context) {
             if (currentSession != null) {
                 val updated = currentSession.copy(updatedAt = System.currentTimeMillis())
                 chatDao.updateSession(updated)
-                firestoreService.saveSession(updated)
-                firestoreService.saveMessage(userId, aiMsg)
+                try {
+                    firestoreService.saveSession(updated)
+                    firestoreService.saveMessage(userId, aiMsg)
+                } catch (e: Exception) {
+                    // Non-blocking Firestore sync
+                }
             }
             return Result.success(aiMsg)
         } catch (e: Exception) {
             return Result.failure(Exception("Failed to save AI response: ${e.localizedMessage}"))
         }
+    }
+
+    suspend fun converseLiveVoice(userTranscript: String, personality: String = "BALANCED"): Result<String> {
+        return geminiService.converseLiveVoice(userTranscript = userTranscript, personality = personality)
     }
 }
 

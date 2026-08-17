@@ -10,5 +10,11 @@ data class ChatMessageEntity(
     val sessionId: String,
     val sender: String, // "USER" or "ASSISTANT"
     val content: String,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val mediaUri: String? = null,
+    val mediaType: String? = null, // "IMAGE", "VIDEO", "AUDIO"
+    val modelUsed: String? = null,
+    val isThinking: Boolean = false,
+    val thoughtSummary: String? = null,
+    val groundingSources: String? = null
 )

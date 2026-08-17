@@ -20,8 +20,9 @@ class FoundryApplication : Application() {
         super.onCreate()
 
         try {
-            // Enable OneSignal verbose logging for debugging
-            OneSignal.Debug.logLevel = LogLevel.VERBOSE
+            // Silence internal OneSignal logging to prevent noise in logcat
+            OneSignal.Debug.logLevel = LogLevel.NONE
+            OneSignal.Debug.alertLevel = LogLevel.NONE
 
             // Initialize OneSignal with Application context
             OneSignal.initWithContext(this, ONESIGNAL_APP_ID)
