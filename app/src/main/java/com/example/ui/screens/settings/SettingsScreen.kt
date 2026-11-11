@@ -45,6 +45,10 @@ import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.CompareArrows
+import com.example.data.NemotronEmbeddingService
+import com.example.data.ConnectionTestResult
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -55,6 +59,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -459,7 +464,21 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // 5. DEVELOPER SUPPORT & REPORT
+            // 5. VECTOR AI & NEMOTRON EMBEDDINGS
+            Text(
+                text = "Vector AI & Semantic Intelligence",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            NemotronEmbeddingSection()
+
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // 6. DEVELOPER SUPPORT & REPORT
             Text(
                 text = "Developer Support & Reports",
                 style = MaterialTheme.typography.titleMedium,
@@ -1411,5 +1430,325 @@ private fun CreateOrEditPersonaDialog(
             }
         }
     )
+}
+
+@Composable
+private fun NemotronEmbeddingSection() {
+    val coroutineScope = rememberCoroutineScope()
+    val nemotronService = remember { NemotronEmbeddingService() }
+    val isConfigured = remember { nemotronService.isKeyConfigured() }
+
+    var isTesting by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<Result<ConnectionTestResult>?>(null) }
+
+    var showSimilarityTool by remember { mutableStateOf(false) }
+    var idea1 by remember { mutableStateOf("Personal AI productivity workspace for creative entrepreneurs") }
+    var idea2 by remember { mutableStateOf("Intelligent task planner and execution assistant for founders") }
+    var isCalculatingSim by remember { mutableStateOf(false) }
+    var similarityScore by remember { mutableStateOf<Float?>(null) }
+    var similarityError by remember { mutableStateOf<String?>(null) }
+
+    FoundryCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isConfigured) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            .padding(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Hub,
+                            contentDescription = "Nemotron Embed",
+                            tint = if (isConfigured) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "NVIDIA Nemotron 3.5 Embed",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isConfigured) "NVIDIA NIM Active • nvapi-***" else "Secrets Setup Needed",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (isConfigured) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                            else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+                        )
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (isConfigured) "Ready" else "Pending Key",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = "Provides dense 1024-dimension vector embeddings via NVIDIA NIM for semantic search, correlation, and contextual idea clustering.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Action row: Test Connection & Similarity Demo
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        isTesting = true
+                        testResult = null
+                        coroutineScope.launch {
+                            val res = nemotronService.testConnection()
+                            testResult = res
+                            isTesting = false
+                        }
+                    },
+                    enabled = !isTesting,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isTesting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Testing...", style = MaterialTheme.typography.labelMedium)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test Connection", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                AssistChip(
+                    onClick = { showSimilarityTool = !showSimilarityTool },
+                    label = {
+                        Text(if (showSimilarityTool) "Hide Tool" else "Compare Ideas")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.CompareArrows,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    shape = RoundedCornerShape(10.dp)
+                )
+            }
+
+            // Connection Test Result Banner
+            testResult?.let { res ->
+                Spacer(modifier = Modifier.height(12.dp))
+                if (res.isSuccess) {
+                    val data = res.getOrThrow()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                    ) {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Connection Successful",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Model: ${data.model}\nLatency: ${data.latencyMs}ms | Dimensions: ${data.dimensions} | Tokens: ${data.tokens}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                } else {
+                    val ex = res.exceptionOrNull()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f))
+                            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                            .padding(12.dp)
+                    ) {
+                        Column {
+                            Text(
+                                text = "Connection Test Failed",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = ex?.message ?: "Check your NVIDIA API Key in the Secrets panel.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Expandable Semantic Similarity Tool
+            AnimatedVisibility(visible = showSimilarityTool) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                        .padding(14.dp)
+                ) {
+                    Text(
+                        text = "Semantic Idea Similarity (Cosine Match)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = idea1,
+                        onValueChange = { idea1 = it },
+                        label = { Text("Idea Concept A") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 2,
+                        textStyle = MaterialTheme.typography.bodySmall
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedTextField(
+                        value = idea2,
+                        onValueChange = { idea2 = it },
+                        label = { Text("Idea Concept B") },
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 2,
+                        textStyle = MaterialTheme.typography.bodySmall
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Button(
+                        onClick = {
+                            isCalculatingSim = true
+                            similarityScore = null
+                            similarityError = null
+                            coroutineScope.launch {
+                                try {
+                                    val r1 = nemotronService.getEmbedding(idea1, inputType = "query")
+                                    val r2 = nemotronService.getEmbedding(idea2, inputType = "query")
+                                    if (r1.isSuccess && r2.isSuccess) {
+                                        val v1 = r1.getOrThrow().embedding
+                                        val v2 = r2.getOrThrow().embedding
+                                        similarityScore = nemotronService.cosineSimilarity(v1, v2)
+                                    } else {
+                                        similarityError = r1.exceptionOrNull()?.message ?: r2.exceptionOrNull()?.message ?: "Failed to generate embeddings"
+                                    }
+                                } catch (e: Exception) {
+                                    similarityError = e.message
+                                } finally {
+                                    isCalculatingSim = false
+                                }
+                            }
+                        },
+                        enabled = !isCalculatingSim && idea1.isNotBlank() && idea2.isNotBlank(),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isCalculatingSim) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Embedding with Nemotron...", style = MaterialTheme.typography.labelMedium)
+                        } else {
+                            Text("Compute Cosine Similarity", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    similarityScore?.let { score ->
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val pct = (score * 100).toInt().coerceIn(0, 100)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Semantic Correlation:",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "$pct% (score: ${"%.3f".format(score)})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    similarityError?.let { err ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 

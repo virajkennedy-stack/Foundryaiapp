@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PauseCircle
@@ -171,7 +172,27 @@ fun HomeScreen(
 
     // Real Chat Sessions Flow with search support
     var searchQuery by remember { mutableStateOf("") }
-    val sessions by chatRepository.searchSessionsForUserFlow(userId, searchQuery).collectAsState(initial = emptyList())
+    val standardSessions by chatRepository.searchSessionsForUserFlow(userId, searchQuery).collectAsState(initial = emptyList())
+    var isSemanticSearchActive by remember { mutableStateOf(false) }
+    var semanticSessions by remember { mutableStateOf<List<ChatSessionEntity>?>(null) }
+    var isSearchingSemantically by remember { mutableStateOf(false) }
+
+    LaunchedEffect(searchQuery, isSemanticSearchActive, userId) {
+        if (isSemanticSearchActive && searchQuery.isNotBlank() && userId.isNotBlank()) {
+            isSearchingSemantically = true
+            try {
+                semanticSessions = chatRepository.semanticSearchSessions(userId, searchQuery)
+            } catch (e: Exception) {
+                semanticSessions = null
+            } finally {
+                isSearchingSemantically = false
+            }
+        } else {
+            semanticSessions = null
+        }
+    }
+
+    val sessions = if (isSemanticSearchActive && semanticSessions != null) semanticSessions!! else standardSessions
 
     // Active Chat Session ID
     var activeSessionId by remember { mutableStateOf<String?>(null) }
@@ -529,6 +550,10 @@ fun HomeScreen(
                     activeSessionId = activeSessionId,
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },
+                    isSemanticSearchActive = isSemanticSearchActive,
+                    isSearchingSemantically = isSearchingSemantically,
+                    isNemotronConfigured = chatRepository.nemotronService.isKeyConfigured(),
+                    onToggleSemanticSearch = { isSemanticSearchActive = !isSemanticSearchActive },
                     onSelectSession = { session ->
                         activeSessionId = session.sessionId
                         chatError = null
@@ -1887,6 +1912,10 @@ fun SidebarContent(
     activeSessionId: String?,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
+    isSemanticSearchActive: Boolean = false,
+    isSearchingSemantically: Boolean = false,
+    isNemotronConfigured: Boolean = false,
+    onToggleSemanticSearch: () -> Unit = {},
     onSelectSession: (ChatSessionEntity) -> Unit,
     onNewChat: () -> Unit,
     onDeleteSession: (String) -> Unit,
@@ -2020,6 +2049,42 @@ fun SidebarContent(
                 unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
             )
         )
+
+        if (isNemotronConfigured) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = isSemanticSearchActive,
+                    onClick = onToggleSemanticSearch,
+                    label = {
+                        Text(
+                            text = if (isSearchingSemantically) "Vector Searching..." else "Nemotron Semantic Match",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    },
+                    leadingIcon = {
+                        if (isSearchingSemantically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Hub,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (isSemanticSearchActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+            }
+        }
 
         // New Chat Button
         Button(

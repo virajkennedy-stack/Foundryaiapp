@@ -12,6 +12,9 @@ interface ChatDao {
     @Query("SELECT * FROM chat_sessions WHERE userId = :userId ORDER BY isPinned DESC, updatedAt DESC")
     fun getSessionsForUserFlow(userId: String): Flow<List<ChatSessionEntity>>
 
+    @Query("SELECT * FROM chat_sessions WHERE userId = :userId ORDER BY isPinned DESC, updatedAt DESC")
+    suspend fun getSessionsForUserList(userId: String): List<ChatSessionEntity>
+
     @Query("""
         SELECT DISTINCT s.* FROM chat_sessions s
         LEFT JOIN chat_messages m ON s.sessionId = m.sessionId

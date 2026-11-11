@@ -11,6 +11,7 @@ class ChatRepository(context: Context) {
     private val interviewDao = db.interviewDao()
     private val geminiService = GeminiService(context)
     private val firestoreService = FirestoreService()
+    val nemotronService = NemotronEmbeddingService()
 
     fun getInterviewFlow(sessionId: String?): Flow<ExecutionPlanInterviewEntity?> {
         if (sessionId.isNullOrEmpty()) return flowOf(null)
@@ -50,6 +51,40 @@ class ChatRepository(context: Context) {
             return chatDao.getSessionsForUserFlow(userId)
         }
         return chatDao.searchSessionsForUserFlow(userId, cleanQuery)
+    }
+
+    suspend fun semanticSearchSessions(userId: String, query: String): List<ChatSessionEntity> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isBlank() || userId.isBlank()) {
+            return chatDao.getSessionsForUserList(userId)
+        }
+        val allSessions = chatDao.getSessionsForUserList(userId)
+        if (allSessions.isEmpty() || !nemotronService.isKeyConfigured()) {
+            return allSessions.filter { it.title.contains(cleanQuery, ignoreCase = true) }
+        }
+
+        return try {
+            val queryEmbedResult = nemotronService.getEmbedding(cleanQuery, inputType = "query")
+            if (queryEmbedResult.isFailure) {
+                return allSessions.filter { it.title.contains(cleanQuery, ignoreCase = true) }
+            }
+            val queryVec = queryEmbedResult.getOrThrow().embedding
+            val titles = allSessions.map { it.title }
+            val batchResult = nemotronService.getBatchEmbeddings(titles, inputType = "passage")
+            if (batchResult.isFailure) {
+                return allSessions.filter { it.title.contains(cleanQuery, ignoreCase = true) }
+            }
+            val passageVectors = batchResult.getOrThrow()
+            val scored = allSessions.mapIndexed { idx, s ->
+                val sim = if (idx < passageVectors.size) nemotronService.cosineSimilarity(queryVec, passageVectors[idx]) else 0f
+                s to sim
+            }
+            scored.filter { it.second > 0.15f || it.first.title.contains(cleanQuery, ignoreCase = true) }
+                .sortedByDescending { it.second }
+                .map { it.first }
+        } catch (e: Exception) {
+            allSessions.filter { it.title.contains(cleanQuery, ignoreCase = true) }
+        }
     }
 
     suspend fun syncFromFirestore(userId: String) {
